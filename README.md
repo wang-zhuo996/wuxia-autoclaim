@@ -61,7 +61,7 @@ SSO 通道完全一致,NapCat 只是换了一个 clientkey 来源 —— 因此 
 
 ## 安装
 
-需要 Python >= 3.9。
+需要 Python >= 3.10。
 
 ```bash
 git clone <本仓库> && cd wuxia-autoclaim
