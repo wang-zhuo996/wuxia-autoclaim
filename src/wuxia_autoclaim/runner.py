@@ -9,7 +9,8 @@
     4. 对全部角色执行领取主流程(周末一键领取 + 每日许愿, 已许愿则秒退)
     5. Server酱推送(所有角色都无事可做"无需操作"时不推, 避免每小时轰炸)
 
-返回退出码: 0=全部成功; 1=有角色失败; 2=致命(没有角色/数据问题)。
+返回 (退出码, 通知报告): 退出码 0=全部成功; 1=有角色失败; 2=致命(没有角色/数据问题)。
+报告为 notice 的邮件模板提供 failed_roles(失败角色完整消息)/ok_count/total, 致命早退时为 {}。
 """
 import sys
 
@@ -32,14 +33,14 @@ def run(args):
     if data is None:
         log("[run] 未找到 %s, 请先跑 login 或从旧项目拷贝 roles.json(见 README 迁移节)"
             % config.roles_file())
-        return 2
+        return 2, {}
     cfg = config.load_config()
     config.apply_env(cfg)        # 环境变量覆盖(强制序号时清空 gift_override, 对所有角色生效)
 
     roles = select_roles(data, getattr(args, "role", ""))
     if not roles:
         log("[run] roles.json 里没有角色, 退出")
-        return 2
+        return 2, {}
     if getattr(args, "index", 0):
         for r in roles:
             r["gift_index"] = args.index
@@ -64,14 +65,16 @@ def run(args):
     for _, m in results:
         log(m)
     ok_n = sum(1 for ok, _ in results if ok)
+    report = {"failed_roles": [m for ok, m in results if not ok],
+              "ok_count": ok_n, "total": len(results)}
 
     if args.no_push:
-        return 0 if ok_n == len(results) else 1
+        return (0 if ok_n == len(results) else 1), report
     if all(ok and "无需操作" in m for ok, m in results):
         # 所有角色今天都无事可做(工作日已许愿/周末已领完), 不再推送
         log("[run] 所有角色今日已完成, 无需重复")
-        return 0 if ok_n == len(results) else 1
+        return (0 if ok_n == len(results) else 1), report
     push_serverchan(cfg.get("push_key", ""),
                     "[天刀签到] %d/%d 成功" % (ok_n, len(results)),
                     "\n\n---\n\n".join(m for _, m in results))
-    return 0 if ok_n == len(results) else 1
+    return (0 if ok_n == len(results) else 1), report

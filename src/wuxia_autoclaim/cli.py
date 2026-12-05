@@ -285,6 +285,8 @@ def cmd_config(args):
         log("配置文件: %s" % config.config_file())
         log("roles:     %s" % config.roles_file())
         log("日志:      %s" % config.log_file())
+        tf = config.notice_template_file()
+        log("通知模板:  %s(%s)" % (tf, "自定义" if tf.exists() else "内置默认"))
         print(config.dump_config(shown), end="")
         data = config.load_roles()
         if data is not None:

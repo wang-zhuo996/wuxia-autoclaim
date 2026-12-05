@@ -197,7 +197,32 @@ bind:                         # 自动绑定预设 QQ号 -> 服务器/角色名(
   `NOTIC_EMAIL_KEY` 发件配置 `邮箱:SMTP授权码`(SMTP 服务器按邮箱域名推导,
   端口 465 SSL; 也可全量 `邮箱:授权码@smtp服务器:端口`),
   `NOTIC_EMAIL_TO` 收件地址(缺省=发件人自己, 逗号分隔可多个);
-  仅 `run`/`harvest` 非零退出时发信, 成功不吵, 未设置完全无感
+  仅 `run`/`harvest` 非零退出或崩溃时发信(崩溃附完整堆栈), 成功不吵, 未设置完全无感;
+  邮件内容模板可自定义, 见「失败邮件模板」
+
+**失败邮件模板**(配合 `NOTIC_EMAIL_KEY`):
+
+邮件按 `text/html` 渲染, 标题与正文来自 `<数据目录>/notice-template.html`(HTML 模板);
+文件不存在时用内置默认(与 [data/notice-template.example.html](data/notice-template.example.html)
+去掉注释后一致), 把示例复制到数据目录改名即可自定义, 删除文件即恢复默认。模板规则:
+
+- 首行 `Subject: ...` 是邮件标题(可用变量), 其余是 HTML 正文; HTML 注释不进邮件
+- `{变量}` 渲染时替换, **变量值会做 HTML 转义**(日志/堆栈里的 `<>` 不会破坏页面);
+  没有值的已知变量替换成空, 拼错的变量名会原样保留(便于发现)
+- `{?变量}...{/变量}` 条件块: 该变量非空才保留整块(内置默认模板用它隐藏没有内容的段落)
+
+| 变量 | 含义 | 何时有值 |
+|---|---|---|
+| `command` | 失败的命令(run/harvest) | 总有 |
+| `code` | 返回码(1=业务失败, 2=致命/崩溃) | 总有 |
+| `why` | 返回码的人话含义 | 总有 |
+| `time` | 发信时间 | 总有 |
+| `failed_roles` | 失败角色的完整明细(逐个空行分隔) | 仅 run 且有角色失败 |
+| `ok_count` / `total` | 成功 / 参与角色数 | 仅 run 跑到角色环节 |
+| `error_stack` | 未捕获异常的完整堆栈 | 仅崩溃时 |
+| `log_tail` / `log_tail_lines` | 日志末尾 / 行数上限(默认 50) | 总有 |
+| `log_file` | 日志文件完整路径 | 总有 |
+| `template_file` | 模板文件路径 | 总有 |
 
 ## Docker 部署
 
@@ -293,7 +318,7 @@ docker compose run --rm wuxia config show  # 看落盘后的生效配置
 
 ```bash
 pip install -e ".[dev]"
-pytest                    # 143 个纯函数单测, 不触网
+pytest                    # 154 个纯函数单测, 不触网
 ```
 
 代码风格: 纯标准库实现核心链路(urllib/argparse/sqlite3), `%` 格式化, 中文注释,

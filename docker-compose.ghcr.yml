@@ -39,6 +39,7 @@ services:
       #NOTIC_EMAIL_KEY: "123456@qq.com:SMTP授权码"   # 服务器按邮箱域名推导(465 SSL);
       #                                           # 全量写法: 邮箱:授权码@smtp.qq.com:465
       #NOTIC_EMAIL_TO: ""                     # 收件地址, 缺省=发件人自己
+      # 邮件模板(HTML): /data/notice-template.html(不存在用内置默认; 示例见仓库 data/notice-template.example.html)
     volumes:
       - ./data:/data                          # roles.json/config.yaml/日志 持久化在宿主机
     # 容器访问宿主机端口: host.docker.internal -> 宿主机网关

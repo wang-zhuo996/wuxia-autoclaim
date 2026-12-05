@@ -531,3 +531,9 @@ def test_cli_set_choices_follow_the_map():
     assert args.key == "gift_index" and args.value == "3"
     with pytest.raises(SystemExit):
         ap.parse_args(["config", "set", "no_such", "x"])
+
+
+def test_notice_template_file_path():
+    """失败邮件模板路径: 数据目录下 notice-template.html(不存在则 notice 用内置默认)"""
+    assert config.notice_template_file() == config.data_dir() / "notice-template.html"
+    assert not config.notice_template_file().exists()

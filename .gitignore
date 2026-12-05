@@ -3,6 +3,7 @@
 data/*
 !data/.gitkeep
 !data/config.example.yaml
+!data/notice-template.example.html
 
 __pycache__/
 *.pyc

@@ -1,0 +1,53 @@
+<!--
+  失败通知邮件模板(wuxia-autoclaim) —— HTML 模板, 邮件按 text/html 渲染
+
+  启用: 把本文件复制到数据目录改名 notice-template.html(数据目录在哪跑 config show 看"通知模板"),
+       删除该文件即回到内置默认模板(内容与本文件去掉这段注释后完全一致)。
+  规则: 首行 Subject: 是邮件标题(可用变量), 其余为 HTML 正文; 文件里的 HTML 注释不进邮件;
+       {名字} 渲染时替换成实际值, 变量值会先做 HTML 转义(日志/堆栈里的尖括号不会破坏页面);
+       没有值的已知变量替换为空, 拼错的变量名原样保留(便于发现拼写错误);
+       {?名字}...{/名字} 是条件块, 该变量非空才保留整块(下面"失败角色明细"等段落用的就是它)。
+
+  可用变量:
+    command       失败的命令(run/harvest)
+    code          返回码(1=业务失败, 2=致命/崩溃)
+    why           返回码的人话含义
+    time          发信时间
+    failed_roles  失败角色的完整明细(多行; 仅 run 且有角色失败)
+    ok_count      许愿/领取成功的角色数(仅 run)
+    total         参与的角色总数(仅 run)
+    error_stack   未捕获异常的完整堆栈(仅崩溃时)
+    log_tail      日志文件末尾(行数上限见 log_tail_lines)
+    log_file      日志文件完整路径
+    template_file 本模板应放的路径
+-->
+Subject: [wuxia-autoclaim] {command} 未成功(返回码 {code})
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body style="margin:0;padding:24px 12px;background:#f2f3f5;color:#1f2329;font-family:'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',Helvetica,Arial,sans-serif;">
+<div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e3e5e8;border-radius:8px;overflow:hidden;">
+<div style="padding:14px 24px;background:#d93025;color:#ffffff;">
+<span style="font-size:18px;font-weight:bold;">wuxia-autoclaim</span>
+<span style="font-size:13px;opacity:.85;margin-left:10px;">运行失败通知</span>
+</div>
+<div style="padding:20px 24px;font-size:14px;line-height:1.7;">
+<p style="margin:0 0 16px;">{why}</p>
+<table style="width:100%;border-collapse:collapse;font-size:13px;margin:0 0 8px;">
+<tr><td style="padding:4px 12px 4px 0;color:#6b7280;white-space:nowrap;">时间</td><td style="padding:4px 0;">{time}</td></tr>
+<tr><td style="padding:4px 12px 4px 0;color:#6b7280;white-space:nowrap;">命令</td><td style="padding:4px 0;">{command}(返回码 {code})</td></tr>
+{?total}<tr><td style="padding:4px 12px 4px 0;color:#6b7280;white-space:nowrap;">角色</td><td style="padding:4px 0;">成功 {ok_count} / 参与 {total}</td></tr>{/total}
+</table>
+{?failed_roles}<p style="margin:16px 0 6px;font-size:12px;color:#6b7280;letter-spacing:1px;">失败角色明细</p>
+<pre style="margin:0;padding:12px 14px;background:#f8f9fb;border:1px solid #e3e5e8;border-radius:6px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;">{failed_roles}</pre>
+{/failed_roles}{?error_stack}<p style="margin:16px 0 6px;font-size:12px;color:#6b7280;letter-spacing:1px;">异常堆栈</p>
+<pre style="margin:0;padding:12px 14px;background:#fff5f5;border:1px solid #f5c6c6;border-radius:6px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;">{error_stack}</pre>
+{/error_stack}<p style="margin:16px 0 6px;font-size:12px;color:#6b7280;letter-spacing:1px;">最近日志(末 {log_tail_lines} 行)</p>
+<pre style="margin:0;padding:12px 14px;background:#f8f9fb;border:1px solid #e3e5e8;border-radius:6px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;">{log_tail}</pre>
+</div>
+<div style="padding:12px 24px;background:#f8f9fb;border-top:1px solid #e3e5e8;font-size:12px;color:#6b7280;line-height:1.8;word-break:break-all;">
+完整日志: {log_file}<br>
+排查: 先跑 wuxia-autoclaim status 看角色与通道状态
+</div>
+</div>
+</body>
+</html>

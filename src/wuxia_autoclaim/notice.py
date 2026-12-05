@@ -8,8 +8,13 @@
 返回码约定(与 cli/runner 的退出码一致, 见 RET_CODE):
     0 = NORMAL          成功/无事可做, 不通知
     1 = FAILED_SIGN     业务失败(有角色许愿/领取没成)
-    2 = FAILED_CONFIG   致命(roles.json 缺失/损坏、没有角色等)
+    2 = FAILED_CONFIG   致命(roles.json 缺失/损坏、没有角色、未捕获崩溃等)
     其他                未预期的返回码, 兜底也通知 + 记日志
+
+邮件标题与正文来自模板: <数据目录>/notice-template.html(HTML 模板, 邮件按 text/html 渲染;
+不存在用内置默认, 示例见 data/notice-template.example.html, 变量清单见 README「失败邮件模板」)。
+模板规则: HTML 注释不进邮件; {?变量} 条件块随值有无取舍(空段落整段隐藏);
+变量值替换前做 HTML 转义(标题是纯文本头, 不转义)。
 
 环境变量(全部可选):
     NOTIC_EMAIL_KEY   发件配置, 三种写法(推荐第一种):
@@ -22,16 +27,20 @@
 """
 import functools
 import os
+import re
 import smtplib
+import traceback
 from datetime import datetime
 from email.message import EmailMessage
 from enum import IntEnum
+from html import escape as html_escape
 
 from wuxia_autoclaim import config
 from wuxia_autoclaim.log import log
 
 SMTP_TIMEOUT = 15       # 与 claim.push_serverchan 同档
 SMTP_SSL_PORT = 465     # 465=隐式 SSL; 其他端口走 STARTTLS(服务器支持时)
+LOG_TAIL_LINES = 50     # 邮件附带的日志行数
 
 
 class RET_CODE(IntEnum):
@@ -92,7 +101,7 @@ def _send_email(subject, body):
     msg["Subject"] = subject
     msg["From"] = user
     msg["To"] = to
-    msg.set_content(body)
+    msg.set_content(body, subtype="html")     # 正文即 HTML(变量值已在渲染时转义)
     try:
         if port == SMTP_SSL_PORT:
             smtp = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT)
@@ -113,29 +122,145 @@ def _send_email(subject, body):
     return True
 
 
-def _render(code, command):
-    """生成 (标题, 正文); command 进标题便于一眼认出是哪条命令挂了"""
-    why = _HUMAN.get(code, "未预期的返回码, 请检查日志")
-    subject = "[wuxia-autoclaim] %s 未成功(返回码 %d)" % (command, code)
-    body = "\n".join([
-        "命令: %s" % command,
-        "返回码: %d" % code,
-        "含义: %s" % why,
-        "时间: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "",
-        "排查:",
-        "  1. wuxia-autoclaim status   # 看角色/凭据/通道状态",
-        "  2. 日志: %s" % config.log_file(),
-    ])
-    return subject, body
+# ---------------------------------------------------------------- 邮件模板
+
+# 内置默认模板(HTML): 邮件客户端普遍不认 <style> 标签, 所以样式全部内联在元素上。
+# {?变量} 条件块让没有内容的段落整段隐藏(如 harvest 失败没有角色明细、非崩溃没有堆栈);
+# 多行的变量(失败明细/堆栈/日志尾)放 <pre> 里换行才可见。
+DEFAULT_TEMPLATE = """\
+Subject: [wuxia-autoclaim] {command} 未成功(返回码 {code})
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body style="margin:0;padding:24px 12px;background:#f2f3f5;color:#1f2329;font-family:'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',Helvetica,Arial,sans-serif;">
+<div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e3e5e8;border-radius:8px;overflow:hidden;">
+<div style="padding:14px 24px;background:#d93025;color:#ffffff;">
+<span style="font-size:18px;font-weight:bold;">wuxia-autoclaim</span>
+<span style="font-size:13px;opacity:.85;margin-left:10px;">运行失败通知</span>
+</div>
+<div style="padding:20px 24px;font-size:14px;line-height:1.7;">
+<p style="margin:0 0 16px;">{why}</p>
+<table style="width:100%;border-collapse:collapse;font-size:13px;margin:0 0 8px;">
+<tr><td style="padding:4px 12px 4px 0;color:#6b7280;white-space:nowrap;">时间</td><td style="padding:4px 0;">{time}</td></tr>
+<tr><td style="padding:4px 12px 4px 0;color:#6b7280;white-space:nowrap;">命令</td><td style="padding:4px 0;">{command}(返回码 {code})</td></tr>
+{?total}<tr><td style="padding:4px 12px 4px 0;color:#6b7280;white-space:nowrap;">角色</td><td style="padding:4px 0;">成功 {ok_count} / 参与 {total}</td></tr>{/total}
+</table>
+{?failed_roles}<p style="margin:16px 0 6px;font-size:12px;color:#6b7280;letter-spacing:1px;">失败角色明细</p>
+<pre style="margin:0;padding:12px 14px;background:#f8f9fb;border:1px solid #e3e5e8;border-radius:6px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;">{failed_roles}</pre>
+{/failed_roles}{?error_stack}<p style="margin:16px 0 6px;font-size:12px;color:#6b7280;letter-spacing:1px;">异常堆栈</p>
+<pre style="margin:0;padding:12px 14px;background:#fff5f5;border:1px solid #f5c6c6;border-radius:6px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;">{error_stack}</pre>
+{/error_stack}<p style="margin:16px 0 6px;font-size:12px;color:#6b7280;letter-spacing:1px;">最近日志(末 {log_tail_lines} 行)</p>
+<pre style="margin:0;padding:12px 14px;background:#f8f9fb;border:1px solid #e3e5e8;border-radius:6px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;">{log_tail}</pre>
+</div>
+<div style="padding:12px 24px;background:#f8f9fb;border-top:1px solid #e3e5e8;font-size:12px;color:#6b7280;line-height:1.8;word-break:break-all;">
+完整日志: {log_file}<br>
+排查: 先跑 wuxia-autoclaim status 看角色与通道状态
+</div>
+</div>
+</body>
+</html>
+"""
+
+
+def _load_template():
+    """数据目录的 notice-template.html 优先; 不存在/为空/读不了回落内置默认"""
+    f = config.notice_template_file()
+    if not f.exists():
+        return DEFAULT_TEMPLATE
+    try:
+        text = f.read_text("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        log("[notice] 模板 %s 读不了(%s), 本次用内置默认" % (f, e))
+        return DEFAULT_TEMPLATE
+    if not text.strip():
+        log("[notice] 模板 %s 是空文件, 本次用内置默认" % f)
+        return DEFAULT_TEMPLATE
+    return text
+
+
+def _strip_comments(text):
+    """去掉 <!-- --> 注释(模板里写给自己看的说明不进邮件, 用 HTML 自己的注释语法)"""
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def _render_template(text, variables, as_html=False):
+    """{变量} 替换 + {?变量}...{/变量} 条件块(该变量非空才保留整块)。
+    先替换后取舍: 条件块内的变量照常替换; 拼错的变量名/条件块原样保留(便于发现)。
+    as_html 时先转义值再替换 —— 模板是 HTML 标记、变量值是纯文本,
+    日志/堆栈里的 <>& 不会破坏页面结构(邮件标题是纯文本头, 不走这条)"""
+    def fill(v):
+        s = str(v)
+        return html_escape(s) if as_html else s
+
+    def sub(m):
+        v = variables.get(m.group(1))
+        if v is None:
+            return m.group(0)                        # 不认识的变量原样保留
+        if isinstance(v, (list, tuple)):
+            return "\n\n".join(fill(x) for x in v)
+        return fill(v)
+    text = re.sub(r"\{(\w+)\}", sub, text)
+
+    def cond(m):
+        v = variables.get(m.group(1))
+        if v is None:
+            return m.group(0)                        # 不认识的条件块原样保留
+        return "" if v == "" or v == [] or v == () else m.group(2)
+    return re.sub(r"\{\?(\w+)\}(.*?)\{/\1\}", cond, text, flags=re.S)
+
+
+def _log_tail():
+    """日志文件末尾若干行(免开电脑就能从邮件里看到最后发生了什么)"""
+    try:
+        lines = config.log_file().read_text("utf-8", errors="replace").splitlines()
+    except OSError:
+        return "(日志不可读: %s)" % config.log_file()
+    return "\n".join(lines[-LOG_TAIL_LINES:])
+
+
+def _build_vars(code, kw_args):
+    """组装模板变量: 基础变量(每次都在) + 命令附加(run 的角色明细/崩溃的堆栈)。
+
+    视命令而定的变量没有提供时置空 —— 这样默认模板/用户模板里写它们, 不会在
+    邮件里留下裸的花括号; 而真正拼错的变量名不在字典里, 由 _render_template 原样保留。
+    """
+    v = {
+        "command": kw_args.pop("command", "run"),
+        "code": code,
+        "why": _HUMAN.get(code, "未预期的返回码, 请检查日志"),
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "log_file": str(config.log_file()),
+        "log_tail": _log_tail(),
+        "log_tail_lines": LOG_TAIL_LINES,
+        "template_file": str(config.notice_template_file()),
+        "failed_roles": "", "ok_count": "", "total": "", "error_stack": "",
+    }
+    v.update(kw_args)
+    return v
+
+
+def _render(code, kw_args):
+    """模板 + 变量 -> (subject, body); 模板首行 Subject: 行可选(缺省用默认标题)。
+    正文按 HTML 渲染(值转义), 标题是纯文本头(不转义)"""
+    variables = _build_vars(code, kw_args)
+    lines = _strip_comments(_load_template()).splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    subject = None
+    if lines and lines[0].strip().lower().startswith("subject:"):
+        subject = lines[0].strip()[len("subject:"):].strip()
+        lines = lines[1:]
+    if subject is None:
+        subject = "[wuxia-autoclaim] {command} 未成功(返回码 {code})"
+    body = _render_template("\n".join(lines).strip("\n"), variables, as_html=True)
+    return _render_template(subject, variables), body
 
 
 def notic(ret_code, **kw_args):
-    """命令收尾: 失败则发邮件通知, 返回原返回码(不吞退出码)。
+    """命令收尾: 失败则按模板渲染邮件发出去, 返回原返回码(不吞退出码)。
 
-    kw_args:
-        command  命令名(进邮件标题, 缺省 "run")
-    成功(0)不通知, 好消息由 Server酱推送; 未配 NOTIC_EMAIL_KEY 时完全无感。
+    kw_args: command=命令名(进邮件, 缺省 "run"); 其余视为附加模板变量
+    (runner 传 failed_roles/ok_count/total, 崩溃时 wrapper 传 error_stack)。
+    成功(0)不通知; 未配 NOTIC_EMAIL_KEY 时完全无感; 发送失败只记日志。
     """
     try:
         code = int(ret_code)
@@ -143,7 +268,7 @@ def notic(ret_code, **kw_args):
         code = RET_CODE.FAILED_CONFIG.value
     if code == RET_CODE.NORMAL.value:
         return code
-    subject, body = _render(code, kw_args.get("command") or "run")
+    subject, body = _render(code, kw_args)
     _send_email(subject, body)        # 成败只影响日志, 不影响返回码
     return code
 
@@ -151,20 +276,31 @@ def notic(ret_code, **kw_args):
 def wrapper_notice(func):
     """装饰器: 命令函数结束后按其返回码自动 notic()(cli 里 run/harvest 在用)。
 
-    返回码原样透传; SystemExit(如 select_roles 没匹配到角色)也先通知再原样重抛;
-    其余异常不打扰 —— 崩溃应该带着堆栈直接暴露, 不用邮件掩盖。
+    返回码原样透传; 被装饰函数也可以返回 (code, 附加模板变量dict) 两个元素,
+    供邮件模板取角色明细(run 的 failed_roles/ok_count/total 走这条路)。
+    SystemExit(如 select_roles 没匹配到角色)与未捕获异常都先通知再原样上抛 ——
+    无人值守场景下崩溃正是最该报信的时刻, 异常邮件会带上完整堆栈(error_stack);
+    上抛保证控制台行为不变, 崩溃不被邮件掩盖。
     """
     command = func.__name__.removeprefix("cmd_")
 
     @functools.wraps(func)
     def _wrap(*args, **kwargs):
         try:
-            code = func(*args, **kwargs)
+            result = func(*args, **kwargs)
         except SystemExit as e:
             notic(0 if e.code is None else (e.code if isinstance(e.code, int)
                                             else RET_CODE.FAILED_CONFIG.value),
                   command=command)
             raise
-        notic(code, command=command)
-        return code
+        except Exception:
+            notic(RET_CODE.FAILED_CONFIG.value, command=command,
+                  error_stack=traceback.format_exc())
+            raise
+        extra = {}
+        if isinstance(result, tuple):
+            result, extra = result[0], dict(result[1])
+        extra.pop("command", None)                 # 防与装饰器传入的命令名撞车
+        notic(result, command=command, **extra)
+        return result
     return _wrap

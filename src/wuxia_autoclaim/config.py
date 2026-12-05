@@ -102,6 +102,11 @@ def log_file():
     return data_dir() / "autoclaim.log"
 
 
+def notice_template_file():
+    """失败通知邮件模板(HTML, text/html 渲染); 不存在时 notice 用内置默认(示例见 data/notice-template.example.html)"""
+    return data_dir() / "notice-template.html"
+
+
 def load_roles():
     """读 roles.json; 不存在返回 None, 损坏抛 ConfigError"""
     f = roles_file()
