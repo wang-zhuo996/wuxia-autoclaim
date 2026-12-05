@@ -9,7 +9,7 @@ import copy
 import json
 import sys
 
-from wuxia_autoclaim import __version__, config
+from wuxia_autoclaim import __version__, config, notice
 from wuxia_autoclaim.log import echo, log, setup
 
 
@@ -78,8 +78,7 @@ def build_parser():
     c = p.add_subparsers(dest="config_cmd")
     c.add_parser("show", help="打印生效配置(token 脱敏)")
     q = c.add_parser("set", help="设置配置项")
-    q.add_argument("key", choices=("game_dir", "channel_order", "auto_bind",
-                                   "gift_index", "push_key", "bind"))
+    q.add_argument("key", choices=config.CONFIG_SETABLE_LIST)
     q.add_argument("value", help="新值(channel_order 逗号分隔; auto_bind true/false; "
                                  "bind 传 JSON)")
     q = c.add_parser("napcat-add", help="添加 NapCat OneBot HTTP 端点")
@@ -91,6 +90,7 @@ def build_parser():
     return ap
 
 
+@notice.wrapper_notice
 def cmd_run(args):
     if args.index:
         args.gift = 0
@@ -98,6 +98,7 @@ def cmd_run(args):
     return runner.run(args)
 
 
+@notice.wrapper_notice
 def cmd_harvest(args):
     data = config.load_roles()
     if data is None:
@@ -293,25 +294,10 @@ def cmd_config(args):
                              ensure_ascii=False, indent=2))
         return 0
     if args.config_cmd == "set":
-        v = args.value
-        if args.key == "auto_bind":
-            v = v.lower() in ("1", "true", "yes", "on")
-        elif args.key == "gift_index":
-            if not v.isdigit():
-                log("[!] gift_index 要是数字")
-                return 2
-            v = int(v)
-        elif args.key == "channel_order":
-            v = config.channel_order(cfg, v)
-        elif args.key == "bind":
-            try:
-                v = config.parse_bindmap_json(v)
-            except config.ConfigError as e:
-                log("[!] %s" % e)
-                return 2
-        cfg[args.key] = v
+        if not config.set_config_value(cfg, args.key, args.value):   # 校验/转换表驱动
+            return 2
         config.save_config(cfg)
-        log("已设置 %s = %s (回写 %s)" % (args.key, v, config.config_file()))
+        log("已设置 %s = %s (回写 %s)" % (args.key, args.value, config.config_file()))
         return 0
     if args.config_cmd == "from-env":
         wrote, warns = config.materialize_env()

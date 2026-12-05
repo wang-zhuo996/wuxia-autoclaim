@@ -23,7 +23,8 @@
   │     qqnt     本地 QQ 桌面客户端的快速登录桥(127.0.0.1:4301...) 同上签发
   ├─ 3. 动作   周末且有存货 -> 一键领取(服务端要求当天登录过游戏, 见 FAQ);
   │           周一至周五未许愿 -> 按奖励序号许愿; 已许愿/周末不许愿 -> 秒退
-  └─ 4. 推送   Server酱微信通知(全部角色都已许愿时不打扰)
+  └─ 4. 推送   Server酱微信通知(全部角色都已许愿时不打扰);
+              配了 NOTIC_EMAIL_KEY 时失败轮次再发一封邮件兜底(见「环境变量」)
 ```
 
 凭据 = 7 个 QQ 登录态 cookie(`uin/skey/RK/ptcz` + `p_skey/p_uin/pt4_token` 长期正本),
@@ -138,6 +139,7 @@ Linux:    cp wuxia-autosign/src/wuxia_autosign/roles.json    wuxia-autoclaim/dat
 
 全局: `--data-dir`(数据目录) `--quiet`(只写日志不刷屏), 放在子命令前后均可。
 退出码: 0=成功/无事可做, 1=有角色失败, 2=致命(数据文件缺失/依赖缺失等)。
+`run`/`harvest` 非零退出且配了 `NOTIC_EMAIL_KEY` 时会发邮件提醒(见「环境变量」)。
 
 ## 配置参考
 
@@ -191,6 +193,11 @@ bind:                         # 自动绑定预设 QQ号 -> 服务器/角色名(
   `WUXIA_CHANNEL_ORDER` / `WUXIA_AUTO_BIND` / `WUXIA_BIND` / `WUXIA_GIFT_INDEX` /
   `WUXIA_PUSH_KEY` 的当前值写进 config.yaml(变量非空才写; 容器入口自动执行,
   见「Docker 部署」)
+- 失败邮件兜底(**纯环境变量, 不读 config.yaml** —— 配置坏了也能报信):
+  `NOTIC_EMAIL_KEY` 发件配置 `邮箱:SMTP授权码`(SMTP 服务器按邮箱域名推导,
+  端口 465 SSL; 也可全量 `邮箱:授权码@smtp服务器:端口`),
+  `NOTIC_EMAIL_TO` 收件地址(缺省=发件人自己, 逗号分隔可多个);
+  仅 `run`/`harvest` 非零退出时发信, 成功不吵, 未设置完全无感
 
 ## Docker 部署
 
@@ -218,6 +225,8 @@ docker compose run --rm wuxia config show  # 看落盘后的生效配置
 | `WUXIA_BIND` | 绑定预设 JSON `{"QQ号": {"server": .., "role": ..}}`, 整体替换 bind 段 | 不设 |
 | `WUXIA_GIFT_INDEX` | 默认许愿奖励序号(设了会压过按角色选择) | 不设 |
 | `WUXIA_PUSH_KEY` | Server酱 SendKey | 不设 |
+| `NOTIC_EMAIL_KEY` | 失败邮件兜底 `邮箱:SMTP授权码`(纯环境变量, 不写入 config.yaml) | 不设 |
+| `NOTIC_EMAIL_TO` | 邮件收件人, 缺省=发件人自己 | 不设 |
 | `WUXIA_INTERVAL` | 循环周期(分钟), 最小 10 | 60 |
 | `TZ` | 时区(仅影响日志时间戳, 业务周几来自服务端) | `Asia/Shanghai` |
 
@@ -284,7 +293,7 @@ docker compose run --rm wuxia config show  # 看落盘后的生效配置
 
 ```bash
 pip install -e ".[dev]"
-pytest                    # 116 个纯函数单测, 不触网
+pytest                    # 143 个纯函数单测, 不触网
 ```
 
 代码风格: 纯标准库实现核心链路(urllib/argparse/sqlite3), `%` 格式化, 中文注释,

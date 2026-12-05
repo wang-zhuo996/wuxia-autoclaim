@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""config 单测: 目录解析/通道顺序/环境变量覆盖/upsert_role/mini-YAML 读写回环/旧配置迁移"""
+"""config 单测: 目录解析/通道顺序/环境变量覆盖/upsert_role/mini-YAML 读写回环/旧配置迁移/config set 表驱动"""
 import json
 
 import pytest
@@ -467,3 +467,67 @@ def test_materialize_env_container_localhost_hint(monkeypatch):
     monkeypatch.setattr(config, "_in_container", lambda: False)
     _, warns = config.materialize_env()
     assert warns == []
+
+
+# ---------------------------------------------------------------- config set 表驱动
+
+def test_set_config_value_plain_keys():
+    """game_dir/push_key 无需校验, 也走同一张表"""
+    cfg = dict(config.DEFAULT_CONFIG)
+    assert config.set_config_value(cfg, "game_dir", "D:/g") and cfg["game_dir"] == "D:/g"
+    assert config.set_config_value(cfg, "push_key", "SCT1") and cfg["push_key"] == "SCT1"
+
+
+def test_set_config_value_auto_bind():
+    """模糊值直接拒绝, 不再像旧版那样静默变 False"""
+    cfg = {}
+    assert config.set_config_value(cfg, "auto_bind", "yes") and cfg["auto_bind"] is True
+    assert config.set_config_value(cfg, "auto_bind", "off") and cfg["auto_bind"] is False
+    bad = {}
+    assert not config.set_config_value(bad, "auto_bind", "maybe")
+    assert "auto_bind" not in bad                        # 拒绝时不留半截值
+
+
+def test_set_config_value_gift_index():
+    cfg = {}
+    assert config.set_config_value(cfg, "gift_index", "5") and cfg["gift_index"] == 5
+    bad = {}
+    assert not config.set_config_value(bad, "gift_index", "abc")
+    assert "gift_index" not in bad
+
+
+def test_set_config_value_channel_order():
+    cfg = {}
+    assert config.set_config_value(cfg, "channel_order", "qqnt,napcat") \
+        and cfg["channel_order"] == ["qqnt", "napcat"]
+    assert config.set_config_value(cfg, "channel_order", "qqnt,junk") \
+        and cfg["channel_order"] == ["qqnt"]           # 不认识的项丢弃(带告警)
+    bad = {}
+    assert not config.set_config_value(bad, "channel_order", "junk")   # 全非法拒绝
+    assert "channel_order" not in bad
+
+
+def test_set_config_value_bind():
+    cfg = {}
+    good = json.dumps({"100": {"server": u"凤凰集", "role": u"一"}})
+    assert config.set_config_value(cfg, "bind", good) \
+        and cfg["bind"] == {"100": {"server": u"凤凰集", "role": u"一"}}
+    bad = {}
+    assert not config.set_config_value(bad, "bind", "{bad json")
+    assert "bind" not in bad
+
+
+def test_set_config_value_unknown_key():
+    assert not config.set_config_value({}, "no_such_key", "x")
+
+
+def test_cli_set_choices_follow_the_map():
+    """cli `config set` 的可设置项由 CONFIG_SETABLE_LIST 驱动, 表外键在 argparse 就被拒"""
+    from wuxia_autoclaim import cli
+    assert config.CONFIG_SETABLE_LIST == [
+        "game_dir", "channel_order", "auto_bind", "gift_index", "push_key", "bind"]
+    ap = cli.build_parser()
+    args = ap.parse_args(["config", "set", "gift_index", "3"])
+    assert args.key == "gift_index" and args.value == "3"
+    with pytest.raises(SystemExit):
+        ap.parse_args(["config", "set", "no_such", "x"])

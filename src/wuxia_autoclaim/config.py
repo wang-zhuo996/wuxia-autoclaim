@@ -21,6 +21,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Callable
 
 from wuxia_autoclaim.util import mask, secure_write
 
@@ -664,3 +665,84 @@ def upsert_role(data, area, roleid, playername, jar, uin):
         roles.append({"name": playername or ("QQ" + uin), "uin": uin,
                       "area": area, "roleid": roleid, "cookies": dict(jar)})
     return data
+
+
+# ---------------------------------------------------------------- config set 写入口(表驱动)
+# `config set <key> <value>` 的可设置项 -> 校验/转换函数, 单一事实来源:
+# cli 侧 choices 与 set 分支都由这张表驱动, 加键只需补一个 _set_xxx 再登记进来。
+# 函数签名 (cfg, raw) -> bool: 值合法则转换并写进 cfg 返回 True, 否则 log 原因返回
+# False(且不留下半截值), 由调用方决定落盘。
+
+def _say(msg):
+    """写入口里的告警统一走 log(延迟导入, 与 _collect_legacy 同风格)"""
+    from wuxia_autoclaim.log import log
+    log(msg)
+
+
+def _set_game_dir(cfg, raw):
+    cfg["game_dir"] = raw
+    return True
+
+
+def _set_channel_order(cfg, raw):
+    want = [s.strip() for s in raw.split(",") if s.strip()]
+    bad = [c for c in want if c not in DEFAULT_CHANNEL_ORDER]
+    order = [c for c in want if c in DEFAULT_CHANNEL_ORDER]
+    if not order:
+        _say("[!] channel_order 里没有有效通道(可用: %s)" % "/".join(DEFAULT_CHANNEL_ORDER))
+        return False
+    if bad:
+        _say("[config] 忽略不认识的通道: %s" % ", ".join(bad))
+    cfg["channel_order"] = order
+    return True
+
+
+def _set_auto_bind(cfg, raw):
+    v = raw.strip().lower()
+    if v not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+        _say("[!] auto_bind 要 true/false")
+        return False
+    cfg["auto_bind"] = v in ("1", "true", "yes", "on")
+    return True
+
+
+def _set_gift_index(cfg, raw):
+    if not raw.strip().isdigit():
+        _say("[!] gift_index 要是数字(1 起)")
+        return False
+    cfg["gift_index"] = int(raw.strip())
+    return True
+
+
+def _set_push_key(cfg, raw):
+    cfg["push_key"] = raw
+    return True
+
+
+def _set_bind(cfg, raw):
+    try:
+        cfg["bind"] = parse_bindmap_json(raw)
+    except ConfigError as e:
+        _say("[!] %s" % e)
+        return False
+    return True
+
+
+CONFIG_SETABLE_MAP: dict[str, Callable[[dict, str], bool]] = {
+    "game_dir": _set_game_dir,
+    "channel_order": _set_channel_order,
+    "auto_bind": _set_auto_bind,
+    "gift_index": _set_gift_index,
+    "push_key": _set_push_key,
+    "bind": _set_bind,
+}
+CONFIG_SETABLE_LIST = list(CONFIG_SETABLE_MAP.keys())
+
+
+def set_config_value(cfg, key, raw):
+    """`config set` 统一入口: 校验并转换后写进 cfg, 成功返回 True(由调用方落盘)"""
+    fn = CONFIG_SETABLE_MAP.get(key)
+    if fn is None:
+        _say("[!] 不支持设置 %r(可设置: %s)" % (key, "/".join(CONFIG_SETABLE_LIST)))
+        return False
+    return fn(cfg, raw)
